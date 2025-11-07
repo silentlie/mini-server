@@ -1,0 +1,121 @@
+# docker compose --profile dev up -d
+# docker compose --profile prod up -d
+
+name: mini-server
+
+networks:
+  backend:
+
+volumes:
+  db-data:
+  nuget-cache:
+
+services:
+  db:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    profiles: ["dev", "prod"]
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD}
+    volumes:
+      - db-data:/var/opt/mssql
+    networks: [backend]
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "(/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P ${MSSQL_SA_PASSWORD} -Q \"SELECT 1\" 2>/dev/null) || (/opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P ${MSSQL_SA_PASSWORD} -Q \"SELECT 1\") || exit 1"
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+
+  migrator:
+    profiles: ["prod"]
+    build:
+      context: .
+      dockerfile: ./Dockerfile
+      target: publish
+    working_dir: /app/publish
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [backend]
+    environment:
+      DB_NAME: ${DB_NAME}
+      DB_MIGRATOR_USER: ${DB_MIGRATOR_USER}
+      DB_MIGRATOR_PASSWORD: ${DB_MIGRATOR_PASSWORD}
+      DB_RUNTIME_USER: ${DB_RUNTIME_USER}
+      DB_RUNTIME_PASSWORD: ${DB_RUNTIME_PASSWORD}
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD}
+      ConnectionStrings__Bootstrap: >-
+        Server=db;Database=master;User Id=sa;Password=${MSSQL_SA_PASSWORD};
+        TrustServerCertificate=true;Encrypt=true
+      ConnectionStrings__Migrations: >-
+        Server=db;Database=${DB_NAME};User Id=${DB_MIGRATOR_USER};Password=${DB_MIGRATOR_PASSWORD};
+        TrustServerCertificate=true;Encrypt=true
+    command: ["dotnet","MiniServer.API.dll","--bootstrap-users","--run-migrations-and-exit"]
+    restart: "no"
+
+  api:
+    profiles: ["prod"]
+    build:
+      context: .
+      dockerfile: ./Dockerfile
+      target: final
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: ${ASPNETCORE_URLS}
+      DOTNET_NOLOGO: 1
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_EnableDiagnostics: 0
+      DOTNET_USE_POLLING_FILE_WATCHER: 0
+      ConnectionStrings__Default: >-
+        Server=db;Database=${DB_NAME};User Id=${DB_RUNTIME_USER};Password=${DB_RUNTIME_PASSWORD};
+        TrustServerCertificate=true;Encrypt=true
+    depends_on:
+      db:
+        condition: service_healthy
+      migrator:
+        condition: service_completed_successfully
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+    networks: [backend]
+
+  api-dev:
+    profiles: ["dev"]
+    build:
+      context: .
+      dockerfile: ./Dockerfile
+      target: dev
+    working_dir: /src
+    volumes:
+      - ./:/src
+      - nuget-cache:/root/.nuget/packages
+      - /src/MiniServer.API/bin
+      - /src/MiniServer.API/obj
+    environment:
+      PATH: $PATH:/root/.dotnet/tools
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_URLS: ${ASPNETCORE_URLS}
+      DOTNET_NOLOGO: 1
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_EnableDiagnostics: 1
+      DOTNET_USE_POLLING_FILE_WATCHER: 1
+      DOTNET_WATCH_RESTART_ON_RUDE_EDIT: 1
+      NUGET_FALLBACK_PACKAGES:
+      NUGET_PACKAGES: /root/.nuget/packages
+      ConnectionStrings__Default: >-
+        Server=db;Database=${DEV_DB_NAME};User Id=sa;Password=${MSSQL_SA_PASSWORD};
+        TrustServerCertificate=true;Encrypt=false
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    command: ["dotnet","watch","--project","API","run"]
+    networks: [backend]
+    

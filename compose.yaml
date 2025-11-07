@@ -1,0 +1,88 @@
+# docker compose --profile dev up -d
+# docker compose --profile prod up -d
+
+name: mini-server
+
+networks:
+  backend:
+
+volumes:
+  db-data:
+  nuget-cache:
+
+services:
+  db:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    profiles: ["dev", "prod"]
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD}
+    volumes:
+      - db-data:/var/opt/mssql
+    networks: [backend]
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "(/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P ${MSSQL_SA_PASSWORD} -Q \"SELECT 1\" 2>/dev/null) || (/opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P ${MSSQL_SA_PASSWORD} -Q \"SELECT 1\") || exit 1"
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+
+  api:
+    profiles: ["prod"]
+    build:
+      context: .
+      dockerfile: ./Dockerfile
+      target: api-final
+      args:
+        BUILD_CONFIGURATION: Release
+        SRC_DIR: /app
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      DOTNET_NOLOGO: 1
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_EnableDiagnostics: 0
+      DOTNET_USE_POLLING_FILE_WATCHER: 0
+      ConnectionStrings__Default: >-
+        Server=db;Database=${DB_NAME};User Id=${DB_RUNTIME_USER};Password=${DB_RUNTIME_PASSWORD};
+        TrustServerCertificate=true;Encrypt=true
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+    networks: [backend]
+
+  api-dev:
+    profiles: ["dev"]
+    build:
+      context: .
+      dockerfile: ./Dockerfile
+      target: api-dev
+    volumes:
+      - ./:/app
+      - nuget-cache:/root/.nuget/packages
+    working_dir: /app
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_URLS: http://+:8080
+      DOTNET_NOLOGO: 1
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_EnableDiagnostics: 1
+      DOTNET_USE_POLLING_FILE_WATCHER: 1
+      DOTNET_WATCH_RESTART_ON_RUDE_EDIT: 1
+      ConnectionStrings__Default: >-
+        Server=db;Database=${DEV_DB_NAME};User Id=sa;Password=${MSSQL_SA_PASSWORD};
+        TrustServerCertificate=true;Encrypt=false
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    networks: [backend]
