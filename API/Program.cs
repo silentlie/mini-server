@@ -1,4 +1,7 @@
 
+using Microsoft.EntityFrameworkCore;
+using Infrastructure.Data;
+
 namespace API
 {
     public class Program
@@ -9,6 +12,11 @@ namespace API
             builder.Services.AddControllers();
             builder.Services.AddEndpointsApiExplorer();
             builder.Services.AddSwaggerGen();
+
+            // Register BankDbContext. The compose/dev environment provides ConnectionStrings__Default.
+            builder.Services.AddDbContext<BankDbContext>(options =>
+                options.UseSqlServer(builder.Configuration.GetConnectionString("Default")));
+
             var app = builder.Build();
             if (app.Environment.IsDevelopment())
             {
